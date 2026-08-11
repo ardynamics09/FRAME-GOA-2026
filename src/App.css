@@ -3573,3 +3573,42 @@
     font-size: 7.5px;
   }
 }
+
+
+/* =========================
+   FACE ERROR BANNER
+========================= */
+
+.face-error-banner {
+  margin-top: 16px;
+  padding: 12px 18px;
+  background: rgba(255, 40, 40, 0.12);
+  border: 1px solid rgba(255, 60, 60, 0.45);
+  border-radius: 10px;
+  color: #ff4d4d;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-align: center;
+  line-height: 1.5;
+  animation: faceErrorSlideIn 0.4s ease-out, faceErrorShake 0.5s ease-in-out 0.4s;
+}
+
+@keyframes faceErrorSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes faceErrorShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}

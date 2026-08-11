@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import html2canvas from "html2canvas";
 import { QRCodeSVG } from "qrcode.react";
 import heic2any from "heic2any";
+import * as faceapi from "@vladmandic/face-api";
 import "./App.css";
 
 const BUILDER_TITLES = [
@@ -90,9 +91,24 @@ const shareCredential = async (credential) => {
 function App() {
   const [step, setStep] = useState("upload");
   const [format, setFormat] = useState("card");
+  const [modelsLoaded, setModelsLoaded] = useState(false);
+
+  useEffect(() => {
+    const loadModels = async () => {
+      try {
+        const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+        await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+        setModelsLoaded(true);
+      } catch (e) {
+        console.error("Error loading face-api models", e);
+      }
+    };
+    loadModels();
+  }, []);
 
   const [photo, setPhoto] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [faceError, setFaceError] = useState("");
 
   const [form, setForm] = useState({
     name: "",
@@ -158,8 +174,71 @@ function App() {
 
       const reader = new FileReader();
 
-      reader.onload = (event) => {
-        setPhoto(event.target.result);
+      reader.onload = async (event) => {
+        const dataUrl = event.target.result;
+
+        if (!modelsLoaded) {
+          setFaceError("Face detection models are still loading. Please try again in a moment.");
+          return;
+        }
+
+        setFaceError("");
+
+        const img = new Image();
+        img.src = dataUrl;
+        img.onload = async () => {
+          try {
+            const detections = await faceapi.detectAllFaces(img, new faceapi.TinyFaceDetectorOptions());
+            if (detections.length === 0) {
+              setFaceError("⚠ No human face detected. Please upload a picture with a clearly visible face.");
+              return;
+            }
+
+            // Get the first face
+            const face = detections[0];
+            const { x, y, width, height } = face.box;
+
+            // Calculate crop area with 50% padding around the face box
+            const paddingX = width * 0.5;
+            const paddingY = height * 0.5;
+
+            const cropX = Math.max(0, x - paddingX);
+            const cropY = Math.max(0, y - paddingY);
+            const cropWidth = Math.min(img.width - cropX, width + paddingX * 2);
+            const cropHeight = Math.min(img.height - cropY, height + paddingY * 2);
+
+            // Ensure we create a square crop for best results
+            const size = Math.max(cropWidth, cropHeight);
+            const finalX = cropX - (size - cropWidth) / 2;
+            const finalY = cropY - (size - cropHeight) / 2;
+
+            const finalCropX = Math.max(0, finalX);
+            const finalCropY = Math.max(0, finalY);
+            const finalSize = Math.min(size, img.width - finalCropX, img.height - finalCropY);
+
+            const canvas = document.createElement("canvas");
+            canvas.width = finalSize;
+            canvas.height = finalSize;
+            const ctx = canvas.getContext("2d");
+
+            ctx.drawImage(
+              img,
+              finalCropX,
+              finalCropY,
+              finalSize,
+              finalSize,
+              0,
+              0,
+              finalSize,
+              finalSize
+            );
+
+            setPhoto(canvas.toDataURL("image/jpeg", 0.9));
+          } catch (e) {
+            console.error("Face detection error", e);
+            setPhoto(dataUrl); // Fallback to original image
+          }
+        };
       };
 
       reader.readAsDataURL(finalFile);
@@ -791,6 +870,12 @@ ${builderId}
                   <small>
                     JPG · PNG · WEBP · HEIC
                   </small>
+
+                  {faceError && (
+                    <div className="face-error-banner">
+                      {faceError}
+                    </div>
+                  )}
 
                 </label>
 
