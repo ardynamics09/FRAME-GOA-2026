@@ -1,4 +1,22 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap");
+:root {
+  --background: #0B6839;
+  --foreground: #FFFFFF;
+  --primary: #0B6839;
+  --primary-foreground: #FFFFFF;
+  --secondary: #FEE101;
+  --secondary-foreground: #000000;
+  --accent-pink: #FF0080;
+  --accent-pink-foreground: #FFFFFF;
+  --cream: #FFF1DC;
+  --muted-foreground: #CCCCCC;
+  --ring: #FEE101;
+  --radius: 10px;
+
+  --font-imbue: "Imbue", "Imbue Fallback", serif;
+  --font-victor-mono: "Victor Mono", "Victor Mono Fallback", monospace;
+  --font-display: "Imbue", serif;
+  --font-body: "Victor Mono", monospace;
+}
 
 * {
   box-sizing: border-box;
@@ -8,26 +26,51 @@
 
 html {
   scroll-behavior: smooth;
+  color-scheme: dark;
+  background-color: var(--background);
 }
 
 body {
   margin: 0;
   min-width: 320px;
-  background: #0a0a0a;
-  color: #f4f3ee;
-  font-family: "Space Grotesk", sans-serif;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-body);
+  line-height: 1.6;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
 button,
-input {
-  font: inherit;
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 button {
   cursor: pointer;
+  border: none;
+  background: none;
 }
 
 ::selection {
-  background: #d9ff3f;
-  color: #0a0a0a;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+/* Custom Risograph Zine Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--secondary);
+  border-radius: var(--radius);
+  border: 1px solid var(--accent-pink);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-pink);
 }

@@ -107,6 +107,8 @@ function App() {
   }, []);
 
   const [photo, setPhoto] = useState(null);
+  const [rawPhoto, setRawPhoto] = useState(null);
+  const [zoomLevel, setZoomLevel] = useState(1.0);
   const [dragging, setDragging] = useState(false);
   const [faceError, setFaceError] = useState("");
 
@@ -134,8 +136,112 @@ function App() {
   };
 
   /* =========================
-     PHOTO
+     PHOTO ZOOM & CROP ENGINE
   ========================= */
+
+  const applyZoomToPhoto = (dataUrl, zoom) => {
+    if (!dataUrl) return;
+
+    const img = new Image();
+    img.src = dataUrl;
+    img.onload = () => {
+      const minDim = Math.min(img.width, img.height);
+      const cropDim = minDim / zoom;
+      const cropX = (img.width - cropDim) / 2;
+      const cropY = (img.height - cropDim) / 2;
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d");
+
+      ctx.drawImage(
+        img,
+        cropX,
+        cropY,
+        cropDim,
+        cropDim,
+        0,
+        0,
+        600,
+        600
+      );
+
+      setPhoto(canvas.toDataURL("image/jpeg", 0.92));
+    };
+  };
+
+  const handleZoomChange = (newZoom) => {
+    const clamped = Math.max(1.0, Math.min(3.0, parseFloat(newZoom.toFixed(2))));
+    setZoomLevel(clamped);
+    if (rawPhoto) {
+      applyZoomToPhoto(rawPhoto, clamped);
+    }
+  };
+
+  const autoCropFace = async (dataUrl) => {
+    const srcToUse = dataUrl || rawPhoto;
+    if (!srcToUse) return;
+
+    setFaceError("");
+
+    const img = new Image();
+    img.src = srcToUse;
+    img.onload = async () => {
+      try {
+        if (!modelsLoaded) {
+          setFaceError("Face models loading... cropped default.");
+          applyZoomToPhoto(srcToUse, zoomLevel);
+          return;
+        }
+
+        const detections = await faceapi.detectAllFaces(img, new faceapi.TinyFaceDetectorOptions());
+        if (detections.length === 0) {
+          setFaceError("⚠ No face detected automatically. Use zoom slider below to frame photo.");
+          applyZoomToPhoto(srcToUse, zoomLevel);
+          return;
+        }
+
+        const face = detections[0];
+        const { x, y, width, height } = face.box;
+
+        const paddingX = width * 0.55;
+        const paddingY = height * 0.55;
+
+        const cropX = Math.max(0, x - paddingX);
+        const cropY = Math.max(0, y - paddingY);
+        const cropWidth = Math.min(img.width - cropX, width + paddingX * 2);
+        const cropHeight = Math.min(img.height - cropY, height + paddingY * 2);
+
+        const size = Math.max(cropWidth, cropHeight);
+        const finalX = Math.max(0, cropX - (size - cropWidth) / 2);
+        const finalY = Math.max(0, cropY - (size - cropHeight) / 2);
+        const finalSize = Math.min(size, img.width - finalX, img.height - finalY);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 600;
+        canvas.height = 600;
+        const ctx = canvas.getContext("2d");
+
+        ctx.drawImage(
+          img,
+          finalX,
+          finalY,
+          finalSize,
+          finalSize,
+          0,
+          0,
+          600,
+          600
+        );
+
+        setPhoto(canvas.toDataURL("image/jpeg", 0.92));
+      } catch (e) {
+        console.error("Auto crop error", e);
+        applyZoomToPhoto(srcToUse, zoomLevel);
+      }
+    };
+  };
 
   const handleFile = async (file) => {
     if (!file) return;
@@ -176,69 +282,11 @@ function App() {
 
       reader.onload = async (event) => {
         const dataUrl = event.target.result;
+        setRawPhoto(dataUrl);
+        setZoomLevel(1.0);
 
-        if (!modelsLoaded) {
-          setFaceError("Face detection models are still loading. Please try again in a moment.");
-          return;
-        }
-
-        setFaceError("");
-
-        const img = new Image();
-        img.src = dataUrl;
-        img.onload = async () => {
-          try {
-            const detections = await faceapi.detectAllFaces(img, new faceapi.TinyFaceDetectorOptions());
-            if (detections.length === 0) {
-              setFaceError("⚠ No human face detected. Please upload a picture with a clearly visible face.");
-              return;
-            }
-
-            // Get the first face
-            const face = detections[0];
-            const { x, y, width, height } = face.box;
-
-            // Calculate crop area with 50% padding around the face box
-            const paddingX = width * 0.5;
-            const paddingY = height * 0.5;
-
-            const cropX = Math.max(0, x - paddingX);
-            const cropY = Math.max(0, y - paddingY);
-            const cropWidth = Math.min(img.width - cropX, width + paddingX * 2);
-            const cropHeight = Math.min(img.height - cropY, height + paddingY * 2);
-
-            // Ensure we create a square crop for best results
-            const size = Math.max(cropWidth, cropHeight);
-            const finalX = cropX - (size - cropWidth) / 2;
-            const finalY = cropY - (size - cropHeight) / 2;
-
-            const finalCropX = Math.max(0, finalX);
-            const finalCropY = Math.max(0, finalY);
-            const finalSize = Math.min(size, img.width - finalCropX, img.height - finalCropY);
-
-            const canvas = document.createElement("canvas");
-            canvas.width = finalSize;
-            canvas.height = finalSize;
-            const ctx = canvas.getContext("2d");
-
-            ctx.drawImage(
-              img,
-              finalCropX,
-              finalCropY,
-              finalSize,
-              finalSize,
-              0,
-              0,
-              finalSize,
-              finalSize
-            );
-
-            setPhoto(canvas.toDataURL("image/jpeg", 0.9));
-          } catch (e) {
-            console.error("Face detection error", e);
-            setPhoto(dataUrl); // Fallback to original image
-          }
-        };
+        // Try Auto Crop face first
+        await autoCropFace(dataUrl);
       };
 
       reader.readAsDataURL(finalFile);
@@ -726,6 +774,109 @@ ${builderId}
 
           <section className="hero">
 
+            {/* FULL-SCREEN VINTAGE GOA TRAVEL POSTER ILLUSTRATION BACKGROUND */}
+            <div className="hero-full-poster-bg" aria-hidden="true">
+              <svg viewBox="0 0 1440 800" preserveAspectRatio="xMidYMid slice" width="100%" height="100%" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  {/* Risograph Print Texture Pattern */}
+                  <pattern id="risograph-grain" width="16" height="16" patternUnits="userSpaceOnUse">
+                    <circle cx="2" cy="2" r="1" fill="#000000" opacity="0.08" />
+                    <circle cx="10" cy="10" r="1" fill="#FF0080" opacity="0.08" />
+                    <circle cx="14" cy="4" r="1" fill="#FEE101" opacity="0.08" />
+                  </pattern>
+                </defs>
+
+                {/* 1. BASE CANVASES */}
+                <rect width="1440" height="800" fill="#0B6839" />
+
+                {/* 2. LARGE TROPICAL SUN & RAYS (#FEE101 Yellow & #FF0080 Pink) */}
+                <g className="sun-system">
+                  {/* Outer Sun Burst Rays */}
+                  <g stroke="#FF0080" strokeWidth="4" opacity="0.45" strokeDasharray="12,8">
+                    <line x1="550" y1="280" x2="100" y2="50" />
+                    <line x1="550" y1="280" x2="300" y2="-20" />
+                    <line x1="550" y1="280" x2="600" y2="-50" />
+                    <line x1="550" y1="280" x2="900" y2="-20" />
+                    <line x1="550" y1="280" x2="1100" y2="100" />
+                    <line x1="550" y1="280" x2="1250" y2="300" />
+                  </g>
+                  {/* Concentric Halo Rings */}
+                  <circle cx="550" cy="280" r="280" fill="none" stroke="#FEE101" strokeWidth="2" opacity="0.25" strokeDasharray="8,6" />
+                  <circle cx="550" cy="280" r="220" fill="none" stroke="#FF0080" strokeWidth="2" opacity="0.3" />
+                  {/* Giant Main Sun Body */}
+                  <circle cx="550" cy="280" r="175" fill="#FEE101" />
+                </g>
+
+                {/* 3. SUBTLE TROPICAL BOTANICAL & CANNABIS / WEED-LEAF MOTIFS (BACKGROUND LAYER) */}
+                <g opacity="0.22">
+                  {/* Weed leaf motif Left */}
+                  <g transform="translate(180, 440) scale(0.65)" fill="#042e18" stroke="#FF0080" strokeWidth="1.5">
+                    <path d="M0,0 C-10,-50 -30,-80 -60,-100 C-30,-70 -10,-30 0,0" />
+                    <path d="M0,0 C-5,-60 -15,-100 -30,-130 C-15,-90 -5,-40 0,0" />
+                    <path d="M0,0 C0,-70 0,-120 0,-150 C0,-100 0,-50 0,0" fill="#FEE101" />
+                    <path d="M0,0 C5,-60 15,-100 30,-130 C15,-90 5,-40 0,0" />
+                    <path d="M0,0 C10,-50 30,-80 60,-100 C30,-70 10,-30 0,0" />
+                    <path d="M0,0 C15,-30 40,-50 70,-60 C35,-40 15,-20 0,0" />
+                    <path d="M0,0 C-15,-30 -40,-50 -70,-60 C-35,-40 -15,-20 0,0" />
+                  </g>
+                  {/* Weed leaf motif Right Background */}
+                  <g transform="translate(1220, 200) scale(0.55) rotate(25)" fill="#042e18" stroke="#FEE101" strokeWidth="1.5">
+                    <path d="M0,0 C-10,-50 -30,-80 -60,-100 C-30,-70 -10,-30 0,0" />
+                    <path d="M0,0 C-5,-60 -15,-100 -30,-130 C-15,-90 -5,-40 0,0" />
+                    <path d="M0,0 C0,-70 0,-120 0,-150 C0,-100 0,-50 0,0" fill="#FF0080" />
+                    <path d="M0,0 C5,-60 15,-100 30,-130 C15,-90 5,-40 0,0" />
+                    <path d="M0,0 C10,-50 30,-80 60,-100 C30,-70 10,-30 0,0" />
+                  </g>
+                </g>
+
+                {/* 4. BEACH HORIZON, DUNES & OCEAN WAVES */}
+                <g className="ocean-beach-system">
+                  {/* Back Dune Horizon */}
+                  <path d="M-50 620 Q 300 560, 700 610 T 1500 580 L 1500 850 L -50 850 Z" fill="#074726" />
+                  {/* Ocean Wave Line System (No Blue - Only Yellow, Pink, Green) */}
+                  <path d="M-50 660 Q 250 630, 550 660 T 1150 640 T 1500 660" fill="none" stroke="#FEE101" strokeWidth="3" opacity="0.85" />
+                  <path d="M-50 685 Q 200 655, 500 685 T 1100 665 T 1500 685" fill="none" stroke="#FF0080" strokeWidth="3" opacity="0.75" />
+                  <path d="M-50 710 Q 300 680, 650 710 T 1250 690 T 1500 710" fill="none" stroke="#FEE101" strokeWidth="4" />
+                  {/* Foreground Beach Sand Slope */}
+                  <path d="M-50 740 Q 400 700, 900 750 T 1500 730 L 1500 850 L -50 850 Z" fill="#042e18" />
+                </g>
+
+                {/* 5. COCONUT PALM TREE SILHOUETTES (LEFT & RIGHT EDGES) */}
+                <g className="palms-system">
+                  {/* Left Palm Tree */}
+                  <g transform="translate(-40, 100)">
+                    {/* Trunk */}
+                    <path d="M 80 700 Q 140 450, 200 220" stroke="#042e18" strokeWidth="24" strokeLinecap="round" />
+                    <path d="M 80 700 Q 140 450, 200 220" stroke="#FEE101" strokeWidth="3" strokeDasharray="16,12" />
+                    {/* Coconuts */}
+                    <circle cx="195" cy="235" r="14" fill="#FF0080" stroke="#000" strokeWidth="2" />
+                    <circle cx="215" cy="240" r="12" fill="#FEE101" stroke="#000" strokeWidth="2" />
+                    {/* Fronds */}
+                    <path d="M 200 220 Q 100 150, -20 180 Q 90 200, 200 220" fill="#053c20" stroke="#FF0080" strokeWidth="2" />
+                    <path d="M 200 220 Q 120 100, 30 50 Q 130 130, 200 220" fill="#074726" stroke="#FEE101" strokeWidth="2" />
+                    <path d="M 200 220 Q 220 80, 260 20 Q 240 110, 200 220" fill="#053c20" stroke="#FF0080" strokeWidth="2" />
+                    <path d="M 200 220 Q 280 120, 360 140 Q 270 170, 200 220" fill="#074726" stroke="#FEE101" strokeWidth="2" />
+                    <path d="M 200 220 Q 290 200, 370 260 Q 270 230, 200 220" fill="#053c20" stroke="#FF0080" strokeWidth="2" />
+                  </g>
+
+                  {/* Right Edge Palm Leaning In */}
+                  <g transform="translate(1180, -30)">
+                    {/* Trunk */}
+                    <path d="M 240 -20 Q 150 200, 80 420" stroke="#042e18" strokeWidth="22" strokeLinecap="round" />
+                    <path d="M 240 -20 Q 150 200, 80 420" stroke="#FF0080" strokeWidth="3" strokeDasharray="14,10" />
+                    {/* Fronds */}
+                    <path d="M 80 420 Q -60 380, -120 440 Q -30 430, 80 420" fill="#053c20" stroke="#FEE101" strokeWidth="2" />
+                    <path d="M 80 420 Q -40 300, -80 230 Q -10 330, 80 420" fill="#074726" stroke="#FF0080" strokeWidth="2" />
+                    <path d="M 80 420 Q 40 280, 80 200 Q 80 300, 80 420" fill="#053c20" stroke="#FEE101" strokeWidth="2" />
+                    <path d="M 80 420 Q 180 310, 240 280 Q 150 360, 80 420" fill="#074726" stroke="#FF0080" strokeWidth="2" />
+                  </g>
+                </g>
+
+                {/* 6. PRINT GRAIN TEXTURE OVERLAY */}
+                <rect width="1440" height="800" fill="url(#risograph-grain)" />
+              </svg>
+            </div>
+
             <div className="hero-content">
 
               <div className="eyebrow">
@@ -768,6 +919,17 @@ ${builderId}
 
 
             <div className="generator-card">
+
+              {/* ORIGINAL PINK RUBBER STAMP BADGE */}
+              <div className="stamp-badge" aria-hidden="true">
+                <svg viewBox="0 0 100 100" width="100%" height="100%">
+                  <circle cx="50" cy="50" r="45" fill="none" stroke="#FF0080" strokeWidth="4" strokeDasharray="6,3" />
+                  <circle cx="50" cy="50" r="39" fill="rgba(255, 0, 128, 0.25)" stroke="#FF0080" strokeWidth="2" />
+                  <polygon points="50,16 54,28 67,28 57,36 60,48 50,40 40,48 43,36 33,28 46,28" fill="#FEE101" />
+                  <text x="50" y="65" textAnchor="middle" fill="#FF0080" fontSize="7" fontFamily="Victor Mono" fontWeight="900" letterSpacing="0.1em">GOA BUILDER</text>
+                  <text x="50" y="75" textAnchor="middle" fill="#FEE101" fontSize="7" fontFamily="Victor Mono" fontWeight="900">2026 STAMP</text>
+                </svg>
+              </div>
 
               {/* FORMAT */}
 
@@ -891,15 +1053,80 @@ ${builderId}
                   <button
                     type="button"
                     className="remove-photo"
-                    onClick={() =>
-                      setPhoto(null)
-                    }
+                    onClick={() => {
+                      setPhoto(null);
+                      setRawPhoto(null);
+                      setZoomLevel(1.0);
+                    }}
+                    title="Remove Photo"
                   >
                     ×
                   </button>
 
                   <div className="photo-ready">
                     ✓ PHOTO READY
+                  </div>
+
+                  {/* INTERACTIVE PHOTO ZOOM & AUTO CROP CONTROLS */}
+                  <div className="photo-controls-toolbar">
+                    <div className="zoom-label-strip">
+                      <span>PHOTO CONTROLS</span>
+                      <strong>{Math.round(zoomLevel * 100)}% ZOOM</strong>
+                    </div>
+
+                    <div className="zoom-actions-row">
+                      <button
+                        type="button"
+                        className="crop-btn auto-crop"
+                        onClick={() => autoCropFace(rawPhoto)}
+                        title="Auto Detect & Crop Face"
+                      >
+                        ⚡ AUTO CROP
+                      </button>
+
+                      <div className="zoom-btn-group">
+                        <button
+                          type="button"
+                          className="zoom-btn"
+                          onClick={() => handleZoomChange(zoomLevel - 0.25)}
+                          disabled={zoomLevel <= 1.0}
+                          title="Zoom Out"
+                        >
+                          -
+                        </button>
+
+                        <button
+                          type="button"
+                          className="zoom-btn"
+                          onClick={() => handleZoomChange(zoomLevel + 0.25)}
+                          disabled={zoomLevel >= 3.0}
+                          title="Zoom In"
+                        >
+                          +
+                        </button>
+
+                        <button
+                          type="button"
+                          className="zoom-btn reset"
+                          onClick={() => handleZoomChange(1.0)}
+                          title="Reset Zoom"
+                        >
+                          RESET
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="zoom-slider-row">
+                      <input
+                        type="range"
+                        min="1.0"
+                        max="3.0"
+                        step="0.05"
+                        value={zoomLevel}
+                        onChange={(e) => handleZoomChange(parseFloat(e.target.value))}
+                        className="zoom-slider"
+                      />
+                    </div>
                   </div>
 
                 </div>
@@ -1326,186 +1553,350 @@ ${builderId}
 
             <div className="pass-wrapper">
 
-              {/* BUILDER CARD */}
+              {/* BUILDER CREDENTIAL — HIGH-IMPACT GREEN & PINK GOA BEACH & TECH FESTIVAL POSTER */}
 
               {format === "card" ? (
 
                 <div
-                  className="pass-card"
+                  className="pass-card goa-magazine-cover-pass"
                   ref={passRef}
                 >
+                  {/* LAYER 1: FULL-BLEED CONNECTED GOA SVG SCENERY (DOMINANT GREEN & PINK PALETTE) */}
+                  <div className="goa-mag-fullbleed-bg" aria-hidden="true">
+                    <svg viewBox="0 0 540 880" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" fill="none">
+                      <defs>
+                        {/* RISOGRAPH GRAIN & INK SPECKLE PATTERN */}
+                        <pattern id="goa-mag-speckles" width="24" height="24" patternUnits="userSpaceOnUse">
+                          <circle cx="3" cy="5" r="1.2" fill="#0B6839" opacity="0.22" />
+                          <circle cx="15" cy="18" r="1.4" fill="#FF0080" opacity="0.25" />
+                          <circle cx="21" cy="8" r="1.0" fill="#0B6839" opacity="0.2" />
+                          <circle cx="9" cy="20" r="1.2" fill="#FF0080" opacity="0.22" />
+                          <circle cx="18" cy="11" r="0.9" fill="#FEE101" opacity="0.3" />
+                        </pattern>
 
-                  <div className="pass-grid"></div>
+                        {/* PORTUGUESE GOAN TILE WATERMARK PATTERN */}
+                        <pattern id="goa-tile-watermark" width="60" height="60" patternUnits="userSpaceOnUse">
+                          <rect width="60" height="60" fill="none" stroke="#FF0080" strokeWidth="1" opacity="0.12" />
+                          <circle cx="30" cy="30" r="16" fill="none" stroke="#0B6839" strokeWidth="1" opacity="0.14" />
+                          <path d="M 30 0 L 60 30 L 30 60 L 0 30 Z" fill="none" stroke="#FF0080" strokeWidth="0.8" opacity="0.1" />
+                        </pattern>
+                      </defs>
 
+                      {/* 1. DOMINANT DEEP GREEN CANVAS BASE (#0B6839) WITH PINK & CREAM ACCENT BLOCKS */}
+                      <rect width="540" height="880" fill="#FFF1DC" />
+                      {/* Top Deep Green Atmosphere Banner */}
+                      <rect width="540" height="280" fill="#0B6839" opacity="0.12" />
+                      {/* Mid Pink Accent Overlay */}
+                      <path d="M 0 280 L 540 220 L 540 520 L 0 580 Z" fill="#FF0080" opacity="0.07" />
+                      <rect width="540" height="880" fill="url(#goa-tile-watermark)" />
+                      <rect width="540" height="880" fill="url(#goa-mag-speckles)" />
 
-                  <div className="pass-top">
+                      {/* 2. REGISTRATION CROSSHAIR MARKS & GRID TARGETS */}
+                      <g stroke="#FF0080" strokeWidth="1.8" opacity="0.7">
+                        <path d="M 14 18 L 26 18 M 20 12 L 20 24" />
+                        <path d="M 514 18 L 526 18 M 520 12 L 520 24" />
+                        <path d="M 14 862 L 26 862 M 20 856 L 20 868" />
+                        <path d="M 514 862 L 526 862 M 520 856 L 520 868" />
+                        <circle cx="20" cy="20" r="10" stroke="#0B6839" strokeWidth="1.2" fill="none" opacity="0.6" />
+                        <circle cx="520" cy="20" r="10" stroke="#0B6839" strokeWidth="1.2" fill="none" opacity="0.6" />
+                      </g>
 
-                    <div>
+                      {/* 3. GIANT HOT PINK & YELLOW SUN WITH INTENSE BURST RAYS */}
+                      <g className="goa-mag-sun">
+                        <circle cx="440" cy="165" r="170" fill="#FF0080" opacity="0.15" />
+                        <circle cx="440" cy="165" r="140" fill="#FEE101" />
+                        <circle cx="440" cy="165" r="185" stroke="#0B6839" strokeWidth="2" strokeDasharray="6,4" opacity="0.5" />
+                        <circle cx="440" cy="165" r="215" stroke="#FF0080" strokeWidth="1.8" strokeDasharray="4,6" opacity="0.6" />
 
-                      <div className="pass-brand">
-                        HH<span>//</span>GOA
-                      </div>
+                        {/* Pink & Green Burst Rays */}
+                        <g stroke="#FF0080" strokeWidth="3" opacity="0.6" strokeDasharray="8,5">
+                          <line x1="440" y1="-10" x2="440" y2="25" />
+                          <line x1="260" y1="165" x2="295" y2="165" />
+                          <line x1="440" y1="315" x2="440" y2="345" />
+                          <line x1="310" y1="35" x2="335" y2="60" />
+                          <line x1="310" y1="295" x2="335" y2="270" />
+                        </g>
 
-                      <div className="pass-event">
-                        HACKER HOUSE 2026
-                      </div>
+                        {/* Silhouetted Flying Birds */}
+                        <g fill="#0B6839" opacity="0.6">
+                          <path d="M 70 70 Q 80 60 90 70 Q 100 60 110 70 Q 90 80 70 70 Z" />
+                          <path d="M 120 48 Q 128 40 136 48 Q 144 40 152 48 Q 136 56 120 48 Z" />
+                          <path d="M 170 75 Q 176 68 182 75 Q 188 68 194 75 Q 182 81 170 75 Z" />
+                        </g>
+                      </g>
 
-                    </div>
+                      {/* 4. MASSIVE DEEP GREEN COCONUT PALMS & PINK FROND HIGHLIGHTS */}
+                      <g className="goa-mag-palms">
+                        {/* Left Main Curved Palm Trunk */}
+                        <path d="M -50 560 Q 80 340, 170 100" stroke="#0B6839" strokeWidth="18" strokeLinecap="round" fill="none" opacity="0.75" />
+                        <path d="M -50 560 Q 80 340, 170 100" stroke="#FF0080" strokeWidth="3.5" strokeDasharray="12,16" fill="none" opacity="0.6" />
 
+                        {/* Left Detailed Frond Leaves */}
+                        <g fill="none" stroke="#0B6839" strokeWidth="4" opacity="0.7">
+                          <path d="M 170 100 Q 70 50, -30 60 M 170 100 Q 90 10, 50 -50 M 170 100 Q 210 10, 280 20 M 170 100 Q 240 60, 290 120 M 170 100 Q 150 170, 100 220" />
+                        </g>
+                        <g fill="none" stroke="#FF0080" strokeWidth="2" opacity="0.5">
+                          <path d="M 170 100 Q 70 50, -30 60 M 170 100 Q 90 10, 50 -50 M 170 100 Q 210 10, 280 20" />
+                        </g>
+                        <circle cx="165" cy="110" r="10" fill="#0B6839" />
+                        <circle cx="178" cy="114" r="9" fill="#FF0080" stroke="#0B6839" strokeWidth="1.5" />
 
-                    <div className="pass-status">
-                      <span></span>
-                      VERIFIED BUILDER
-                    </div>
+                        {/* Right Sweeping Palm Trunk */}
+                        <path d="M 590 -30 Q 430 110, 370 370" stroke="#0B6839" strokeWidth="14" strokeLinecap="round" fill="none" opacity="0.65" />
+                        <g fill="none" stroke="#0B6839" strokeWidth="3" opacity="0.6">
+                          <path d="M 430 110 Q 350 70, 290 100 M 430 110 Q 360 150, 310 200 M 430 110 Q 490 160, 520 220" />
+                        </g>
+                      </g>
 
+                      {/* 5. ARCHITECTURAL PORTUGUESE VILLA & BEACH SHACK SILHOUETTES */}
+                      <g className="goa-mag-villa">
+                        <path d="M 370 430 L 450 370 L 530 430 Z" fill="#FF0080" opacity="0.4" stroke="#0B6839" strokeWidth="2.5" />
+                        <rect x="385" y="430" width="130" height="80" fill="#0B6839" stroke="#FF0080" strokeWidth="2" opacity="0.45" />
+                        <path d="M 405 450 Q 415 440, 425 450 L 425 480 L 405 480 Z" fill="#FEE101" stroke="#0B6839" strokeWidth="1.5" />
+                        <path d="M 475 450 Q 485 440, 495 450 L 495 480 L 475 480 Z" fill="#FEE101" stroke="#0B6839" strokeWidth="1.5" />
+
+                        {/* Retro Scooter */}
+                        <g fill="#0B6839" opacity="0.6">
+                          <circle cx="340" cy="505" r="10" />
+                          <circle cx="370" cy="505" r="10" />
+                          <path d="M 340 505 L 355 490 L 370 505 Z" />
+                          <rect x="350" y="482" width="14" height="12" rx="2" fill="#FF0080" />
+                        </g>
+
+                        {/* Sailboat on Horizon */}
+                        <g fill="#FF0080" stroke="#0B6839" strokeWidth="1.5" opacity="0.6" transform="translate(260, 615)">
+                          <path d="M0,20 L30,20 L24,28 L6,28 Z" fill="#FEE101" />
+                          <path d="M15,20 L15,2 L28,16 Z" />
+                        </g>
+                      </g>
+
+                      {/* 6. GOA BOTANICAL & WEED LEAF SILHOUETTES (DARK GREEN & HOT PINK) */}
+                      <g className="goa-mag-botanical" transform="translate(435, 530) scale(0.7)" fill="#0B6839" stroke="#FF0080" strokeWidth="2" opacity="0.45">
+                        <path d="M0,0 C-10,-50 -30,-80 -60,-100 C-30,-70 -10,-30 0,0" />
+                        <path d="M0,0 C-5,-60 -15,-100 -30,-130 C-15,-90 -5,-40 0,0" />
+                        <path d="M0,0 C0,-70 0,-120 0,-150 C0,-100 0,-50 0,0" fill="#FF0080" />
+                        <path d="M0,0 C5,-60 15,-100 30,-130 C15,-90 5,-40 0,0" />
+                        <path d="M0,0 C10,-50 30,-80 60,-100 C30,-70 10,-30 0,0" />
+                      </g>
+
+                      {/* 7. PROMINENT GOA BEACH SHORELINE & DEEP GREEN/PINK OCEAN WAVES */}
+                      <g className="goa-mag-ocean">
+                        {/* Sand Dune & Beach Shoreline Base */}
+                        <path d="M 0 630 Q 270 590, 540 630 L 540 880 L 0 880 Z" fill="#0B6839" opacity="0.75" />
+                        <path d="M 0 650 Q 270 610, 540 650 L 540 880 L 0 880 Z" fill="#FF0080" opacity="0.25" />
+
+                        {/* Beach Umbrella & Coconut Drink Silhouette */}
+                        <g transform="translate(30, 610)" opacity="0.8">
+                          {/* Beach Umbrella */}
+                          <path d="M0 25 L40 25 L20 0 Z" fill="#FF0080" stroke="#FEE101" strokeWidth="1.5" />
+                          <line x1="20" y1="25" x2="20" y2="50" stroke="#0B6839" strokeWidth="3" />
+                          {/* Coconut Drink */}
+                          <circle cx="55" cy="42" r="8" fill="#FEE101" stroke="#0B6839" strokeWidth="1.5" />
+                          <line x1="55" y1="34" x2="62" y2="24" stroke="#FF0080" strokeWidth="2" />
+                        </g>
+
+                        {/* Surfboard Silhouette */}
+                        <path d="M 120 730 Q 137 670, 133 640 Q 123 670, 120 730 Z" fill="#FEE101" stroke="#FF0080" strokeWidth="2.5" opacity="0.9" transform="rotate(-15 127 685)" />
+
+                        {/* Multi-layered Wave Bands across Bottom */}
+                        <path d="M 0 670 Q 135 640, 270 670 T 540 670" stroke="#FF0080" strokeWidth="5" fill="none" opacity="0.85" />
+                        <path d="M 0 695 Q 135 665, 270 695 T 540 695" stroke="#FEE101" strokeWidth="5" fill="none" opacity="0.9" />
+                        <path d="M 0 720 Q 135 695, 270 720 T 540 720" stroke="#0B6839" strokeWidth="4.5" fill="none" opacity="0.8" />
+                        <path d="M 0 745 Q 135 725, 270 745 T 540 745" stroke="#FF0080" strokeWidth="4" fill="none" opacity="0.75" />
+                        <path d="M 0 770 Q 135 755, 270 770 T 540 770" stroke="#FFF1DC" strokeWidth="3.5" fill="none" opacity="0.6" />
+                      </g>
+                    </svg>
                   </div>
 
+                  {/* LAYER 2: MAGAZINE MASTHEAD & HEADER BRANDING */}
+                  <div className="goa-mag-masthead">
+                    <div className="masthead-main-title">
+                      FRAME<span className="pink-slash">//</span>GOA
+                    </div>
+                    <div className="masthead-issue-badge">
+                      <span>GOA RESIDENCY · OFFICIAL ISSUE 01/2026</span>
+                    </div>
+                  </div>
 
-                  <div className="pass-main">
+                  <div className="goa-mag-location-strip">
+                    <span>GOA, INDIA</span>
+                    <span className="dot-sep">•</span>
+                    <span>15.2993° N, 73.1240° E</span>
+                    <span className="dot-sep">•</span>
+                    <span>28–31 OCT 2026</span>
+                  </div>
 
-                    <div className="pass-photo">
-
-                      <div className="photo-blur">
-                        <img src={photo} alt="" />
+                  {/* LAYER 3 & 4: HERO PORTRAIT (45% CANVAS) & ENORMOUS USER NAME (DISPLAY TYPOGRAPHY) */}
+                  <div className="goa-mag-hero-layout">
+                    <div className="goa-mag-portrait-wrapper">
+                      {/* DIAMOND RISOGRAPH STAMP TOP-LEFT */}
+                      <div className="mag-stamp-diamond" aria-hidden="true">
+                        <svg viewBox="0 0 70 70" width="60" height="60">
+                          <polygon points="35,5 65,35 35,65 5,35" fill="#FF0080" stroke="#0B6839" strokeWidth="2.2" />
+                          <text x="35" y="32" textAnchor="middle" fill="#FFF1DC" fontSize="6.5" fontFamily="Victor Mono" fontWeight="900">BUILD IN</text>
+                          <text x="35" y="42" textAnchor="middle" fill="#FEE101" fontSize="7.5" fontFamily="Victor Mono" fontWeight="900">GOA</text>
+                        </svg>
                       </div>
 
-                      <img
-                        className="photo-main"
-                        src={photo}
-                        alt={form.name}
-                      />
+                      <div className="mag-photo-frame">
+                        <img
+                          src={photo}
+                          alt={form.name || "Goa Builder"}
+                        />
+                        <div className="mag-photo-sticker">
+                          100% HUMAN • 0% MEETINGS
+                        </div>
+                      </div>
 
-                      <div className="photo-corner tl"></div>
-                      <div className="photo-corner tr"></div>
-                      <div className="photo-corner bl"></div>
-                      <div className="photo-corner br"></div>
-
+                      {/* CIRCULAR ZINE STAMP BOTTOM-RIGHT */}
+                      <div className="mag-stamp-circle" aria-hidden="true">
+                        <svg viewBox="0 0 90 90" width="80" height="80">
+                          <circle cx="45" cy="45" r="40" fill="none" stroke="#0B6839" strokeWidth="3" strokeDasharray="5,2" />
+                          <circle cx="45" cy="45" r="33" fill="rgba(11, 104, 57, 0.14)" stroke="#FF0080" strokeWidth="1.8" />
+                          <text x="45" y="42" textAnchor="middle" fill="#0B6839" fontSize="6.5" fontFamily="Victor Mono" fontWeight="900">GOA HACKATHON</text>
+                          <text x="45" y="54" textAnchor="middle" fill="#FF0080" fontSize="7" fontFamily="Victor Mono" fontWeight="900">2026 OFFICIAL</text>
+                        </svg>
+                      </div>
                     </div>
 
-
-                    <div className="pass-identity">
-
-                      <div className="pass-title">
-                        {builderTitle}
+                    {/* HERO DISPLAY NAME (EXACT DYNAMIC USER NAME IN ENORMOUS IMBUE DISPLAY TYPOGRAPHY) */}
+                    <div className="goa-mag-name-block">
+                      <div className="mag-class-tag">
+                        ⚡ {builderTitle}
                       </div>
 
-                      <h2>
-                        {form.name}
-                      </h2>
+                      <h1 className="mag-hero-name">
+                        {form.name || "BUILDER NAME"}
+                      </h1>
 
                       {form.nickname && (
-                        <div className="nickname">
+                        <div className="mag-nickname">
                           "{form.nickname}"
                         </div>
                       )}
 
-                      <div className="pass-role">
-                        {form.role}
+                      <div className="mag-role-label">
+                        {form.role || "SOFTWARE ENGINEER"}
                       </div>
 
-
-                      <div className="pass-socials">
-
+                      <div className="mag-social-strip">
                         {form.github && (
                           <a
-                            href={cleanSocialUrl(
-                              form.github,
-                              "github"
-                            )}
+                            href={cleanSocialUrl(form.github, "github")}
                             target="_blank"
                             rel="noreferrer"
                           >
-                            GITHUB ↗
+                            GH ↗
                           </a>
                         )}
-
                         {form.linkedin && (
                           <a
-                            href={cleanSocialUrl(
-                              form.linkedin,
-                              "linkedin"
-                            )}
+                            href={cleanSocialUrl(form.linkedin, "linkedin")}
                             target="_blank"
                             rel="noreferrer"
                           >
-                            LINKEDIN ↗
+                            LI ↗
                           </a>
                         )}
-
                         {form.twitter && (
                           <a
-                            href={cleanSocialUrl(
-                              form.twitter,
-                              "twitter"
-                            )}
+                            href={cleanSocialUrl(form.twitter, "twitter")}
                             target="_blank"
                             rel="noreferrer"
                           >
                             X ↗
                           </a>
                         )}
-
                       </div>
-
                     </div>
-
                   </div>
 
-
-                  <div className="pass-bottom">
-
-                    <div className="pass-meta">
-
-                      <div>
-                        <span>BUILDER ID</span>
-                        <strong>{builderId}</strong>
+                  {/* LAYER 5: FLOATING MICRO-TYPOGRAPHY ANNOTATIONS (ZERO CONVENTIONAL CARDS/BOXES) */}
+                  <div className="goa-mag-micro-specs">
+                    <div className="mag-spec-row">
+                      <div className="mag-spec-item">
+                        <span className="spec-label">01 / BUILDER CLASS</span>
+                        <strong className="spec-value">{builderTitle}</strong>
                       </div>
 
-                      <div>
-                        <span>GROUP</span>
-
-                        <strong>
-                          {form.group ||
-                            "INDEPENDENT"}
-                        </strong>
+                      <div className="mag-spec-item">
+                        <span className="spec-label">02 / STACK</span>
+                        <strong className="spec-value">{form.group || form.role || "INDEPENDENT"}</strong>
                       </div>
-
-                      <div>
-                        <span>ORIGIN</span>
-                        <strong>GOA / INDIA</strong>
-                      </div>
-
                     </div>
 
+                    <div className="mag-spec-divider" aria-hidden="true"></div>
 
-                    <div className="pass-qr">
+                    <div className="mag-spec-row">
+                      <div className="mag-spec-item">
+                        <span className="spec-label">03 / STATUS</span>
+                        <strong className="spec-value">{form.members || "CURRENTLY SHIPPING"}</strong>
+                      </div>
 
-                      <QRCodeSVG
-                        value={verificationUrl}
-                        size={72}
-                        bgColor="#f3f3ed"
-                        fgColor="#090909"
-                      />
+                      <div className="mag-spec-item yellow-badge">
+                        <span className="spec-label">04 / BUILDER ID</span>
+                        <strong className="spec-value">#{builderId}</strong>
+                      </div>
+                    </div>
+                  </div>
 
-                      <span>
-                        SCAN / VERIFY
-                      </span>
-
+                  {/* LAYER 6: QR CODE, BARCODE & MAGAZINE PRODUCTION FOOTER */}
+                  <div className="goa-mag-footer-strip">
+                    <div className="mag-qr-group">
+                      <div className="mag-qr-wrapper">
+                        <QRCodeSVG
+                          value={verificationUrl}
+                          size={64}
+                          bgColor="#FFF1DC"
+                          fgColor="#0B6839"
+                        />
+                      </div>
+                      <div className="mag-qr-label">
+                        <span>SCAN TO VERIFY</span>
+                        <strong>OFFICIAL PASS</strong>
+                      </div>
                     </div>
 
+                    <div className="mag-barcode-group">
+                      <div className="mag-barcode-annotation">
+                        SHIP FROM GOA • 15.2993° N
+                      </div>
+                      <div className="mag-barcode-draw" aria-hidden="true">
+                        <svg viewBox="0 0 140 28" width="100%" height="22">
+                          <rect x="0" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="6" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="10" y="0" width="6" height="28" fill="#0B6839" />
+                          <rect x="18" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="22" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="28" y="0" width="8" height="28" fill="#0B6839" />
+                          <rect x="38" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="42" y="0" width="6" height="28" fill="#0B6839" />
+                          <rect x="50" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="56" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="60" y="0" width="8" height="28" fill="#0B6839" />
+                          <rect x="70" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="76" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="80" y="0" width="6" height="28" fill="#0B6839" />
+                          <rect x="88" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="94" y="0" width="8" height="28" fill="#0B6839" />
+                          <rect x="104" y="0" width="2" height="28" fill="#0B6839" />
+                          <rect x="108" y="0" width="6" height="28" fill="#0B6839" />
+                          <rect x="116" y="0" width="4" height="28" fill="#0B6839" />
+                          <rect x="122" y="0" width="8" height="28" fill="#0B6839" />
+                          <rect x="132" y="0" width="4" height="28" fill="#0B6839" />
+                        </svg>
+                      </div>
+                      <div className="mag-hashtag">
+                        git push origin goa • #FRAMEINGOA
+                      </div>
+                    </div>
                   </div>
 
-
-                  <div className="pass-footer">
-
-                    <span>#FRAMEINGOA</span>
-
-                    <span>
-                      BUILDERS OF TOMORROW
-                    </span>
-
+                  {/* BOTTOM MAGAZINE PRODUCTION ANNOTATION BAR */}
+                  <div className="goa-mag-bottom-annotation">
+                    <span>BUILD IN GOA • SHIP FROM PARADISE</span>
+                    <span>BUILD • SHIP • REPEAT</span>
                   </div>
-
                 </div>
 
               ) : (
